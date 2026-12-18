@@ -29,7 +29,7 @@ TEST_DATASET="mvtec"
 TEST_DATA_PATH="${PROJECT_DIR}/data/MVTEC"
 
 # Training GPU
-TRAIN_GPU="cuda:1"
+TRAIN_GPU="cuda:0"
 
 # Create directories
 mkdir -p "$CHECKPOINT_DIR"
@@ -125,9 +125,9 @@ else
         fi
     done
 
-    # cuda:1: epoch 2, 6
+    # cuda:0: epoch 2, 6
     for epoch in 2 6; do
-        GPU_ID="cuda:1"
+        GPU_ID="cuda:0"
         CHECKPOINT_PATH="${CHECKPOINT_DIR}/mrad_clip_epoch_${epoch}.pth"
         LOG_FILE="${LOG_DIR}/test_epoch_${epoch}.log"
 
