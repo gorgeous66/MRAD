@@ -1,6 +1,10 @@
 import AnomalyCLIP_lib
 import torch
 import argparse
+import hashlib
+import json
+from dataclasses import asdict
+from online_memory import MemoryConfig, OnlineMemory
 import torch.nn.functional as F
 from models.prompt_learner import AnomalyCLIP_PromptLearner
 from utils.loss import FocalLoss, BinaryDiceLoss
@@ -15,7 +19,7 @@ import time
 import random
 import numpy as np
 from tabulate import tabulate
-from mrad import build_cache_model,compute_socre,compute_patch_socre,build_patch_cache_model,similarity_experiment
+from mrad import build_cache_model,compute_socre,compute_patch_socre,build_patch_cache_model
 from utils.visualization import visualizer
 from utils.metrics import image_level_metrics, pixel_level_metrics
 from scipy.ndimage import gaussian_filter
@@ -28,7 +32,31 @@ def setup_seed(seed):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
+def stream_order(dataset, seed):
+    """Shuffle within known product boundaries without reading defect labels."""
+    rng = random.Random(seed)
+    groups = {}
+    for index, item in enumerate(dataset.data_all):
+        groups.setdefault(item["cls_name"], []).append(index)
+    order = []
+    for group in groups.values():
+        if seed is not None:
+            rng.shuffle(group)
+        order.extend(group)
+    return order
+
+
 def test(args):
+    memory = None
+    if args.online:
+        if args.model_type != "mrad-clip" or args.feature_map_layer[3] != len(args.features_list) - 1:
+            raise ValueError("--online requires mrad-clip and one final matching layer")
+        config = {}
+        if args.online_config:
+            with open(args.online_config, encoding="utf-8") as f:
+                config = json.load(f)
+        memory = OnlineMemory(MemoryConfig(**config))
+        current_category = None
     img_size = args.image_size
     features_list = args.features_list
     dataset_dir = args.data_path
@@ -50,17 +78,23 @@ def test(args):
 
     AnomalyCLIP_parameters = {"Prompt_length": args.n_ctx, "learnabel_text_embedding_depth": args.depth, "learnabel_text_embedding_length": args.t_n_ctx}
     
-    model, _ = AnomalyCLIP_lib.load("ViT-L/14@336px", device=device, design_details = AnomalyCLIP_parameters)
+    model, _ = AnomalyCLIP_lib.load("ViT-L/14@336px", device=device, design_details = AnomalyCLIP_parameters,
+                                   download_root=args.clip_cache)
     model.eval()
   
 
     preprocess, target_transform = get_transform(args)
     test_data = Dataset(root=args.data_path, transform=preprocess, target_transform=target_transform, dataset_name = args.dataset)
-    test_dataloader = torch.utils.data.DataLoader(test_data, batch_size=1, shuffle=False)
-    # cache_key, cache_value = build_cache_model(load_cache=False, clip_model=model, train_loader_cache=test_dataloader, device=device,dir='/root/data/xcr3/projects/AnomalyCLIP-main/cache_model_visa.pt')
-    # mvtec_data = Dataset(root='/root/data/xcr3/datasets/MVTEC', transform=preprocess, target_transform=target_transform, dataset_name = 'mvtec')
+    order = None
+    if memory is not None:
+        seed = None if args.online_keep_order else args.seed
+        order = stream_order(test_data, seed)
+        logger.info("Online memory config=%s shuffle_seed=%s", asdict(memory.cfg), seed)
+    test_dataloader = torch.utils.data.DataLoader(test_data, batch_size=1, sampler=order, shuffle=False)
+    # cache_key, cache_value = build_cache_model(load_cache=False, clip_model=model, train_loader_cache=test_dataloader, device=device,dir='~/research/projects/AnomalyCLIP-main/cache_model_visa.pt')
+    # mvtec_data = Dataset(root='~/research/datasets/MVTEC', transform=preprocess, target_transform=target_transform, dataset_name = 'mvtec')
     # mvtec_dataloader = torch.utils.data.DataLoader(mvtec_data, batch_size=1, shuffle=True)
-    # cache_key, cache_value = build_cache_model(load_cache=False, clip_model=model, train_loader_cache=mvtec_dataloader, device=device,dir='/root/data/xcr3/projects/AnomalyCLIP-main/cache_model_mvtec.pt')
+    # cache_key, cache_value = build_cache_model(load_cache=False, clip_model=model, train_loader_cache=mvtec_dataloader, device=device,dir='~/research/projects/AnomalyCLIP-main/cache_model_mvtec.pt')
 
     obj_list = test_data.obj_list
 
@@ -89,7 +123,7 @@ def test(args):
 
     # Only mrad-clip and mrad-ft need to load weights
     if model_type in ['mrad-clip', 'mrad-ft']:
-        checkpoint = torch.load(args.checkpoint_path)
+        checkpoint = torch.load(args.checkpoint_path, map_location="cpu")
         image_proj.load_state_dict(checkpoint["image_proj"])
         image_proj.to(device)
         patch_proj.load_state_dict(checkpoint["patch_proj"])
@@ -112,21 +146,15 @@ def test(args):
 
 
     start = time.time()
-    norm_num,anom_num = 0,0
-    for idx, items in enumerate(tqdm(test_dataloader)):
-        image = items['img'].to(device)
+    for step, items in enumerate(tqdm(test_dataloader)):
         cls_name = items['cls_name']
-        cls_id = items['cls_id']
-        gt_mask = items['img_mask']
-        gt_mask[gt_mask > 0.5], gt_mask[gt_mask <= 0.5] = 1, 0
-        results[cls_name[0]]['imgs_masks'].append(gt_mask)  # px
-        results[cls_name[0]]['gt_sp'].extend(items['anomaly'].detach().cpu())
-
-        if items['anomaly'] == 0:
-            norm_num += 1
-        else:
-            anom_num += 1
-
+        if memory is not None:
+            if cls_name[0] != current_category:
+                memory.reset()
+                current_category = cls_name[0]
+            # Content, not paths (which can encode defect labels), defines identity.
+            uid = hashlib.sha256(items['img'].contiguous().numpy().tobytes()).hexdigest()
+        image = items['img'].to(device)
         with torch.no_grad():
             image_features, patch_features,all_cls_tokens,patch_projections = model.encode_image(image, features_list,DPAM_layer=24)
 
@@ -146,7 +174,6 @@ def test(args):
                 proj=patch_proj if use_proj else None,
                 need_mask=False,
                 patch_projection=patch_pojection,
-                gt_mask=items['img_mask'],
                 is_mradft=(model_type != 'mrad-clip'),
                 use_proj=use_proj
             )
@@ -178,6 +205,10 @@ def test(args):
                     if model_type == 'mrad-clip':
                         # mrad-clip uses CLIP image-text alignment anomaly_map
                         similarity = AnomalyCLIP_lib.compute_similarity(patch_feature, text_features)
+                        if memory is not None:
+                            decision = memory.query(patch_projections[-1], similarity,
+                                                    seg_logit[..., 1], uid)
+                            similarity = decision.probabilities
                         similarity_map = AnomalyCLIP_lib.get_similarity_map(similarity, args.image_size)
                         anomaly_map1 = (similarity_map[...,1] + 1 - similarity_map[...,0]) / 2.0
                         anomaly_map_list.append(anomaly_map1)
@@ -198,6 +229,18 @@ def test(args):
             results[cls_name[0]]['pr_sp'].extend(text_probs.detach().cpu())
             # text_probs = (1-k)*anomaly_map.max() + k*text_probsS
             results[cls_name[0]]['anomaly_maps'].append(anomaly_map)
+        if memory is not None:
+            memory.commit(decision)
+            logger.info("online step=%d category=%s index=%d prior=%d duplicate=%d "
+                        "weight=%.5f promoted=%d blocked=%d score=%.6f",
+                        step, current_category, order[step], decision.history, decision.duplicate,
+                        decision.weight.mean().item(), decision.promote.sum().item(),
+                        decision.blocked.sum().item(), text_probs.item())
+
+        # Evaluation only. Neither label nor mask enters the predictor or memory.
+        gt_mask = (items['img_mask'] > 0.5).float()
+        results[cls_name[0]]['imgs_masks'].append(gt_mask)
+        results[cls_name[0]]['gt_sp'].extend(items['anomaly'].detach().cpu())
         if args.visulize_bool:
             visualizer(items['img_path'][0], gt_mask,anomaly_map.detach().cpu().numpy(),save_dir=os.path.join(args.save_path, 'visualization', dataset_name), img_size=args.image_size,data_dir = dataset_dir)
     end = time.time()
@@ -303,7 +346,16 @@ if __name__ == '__main__':
     parser.add_argument("--model_type", type=str, default='mrad-clip',
         choices=['mrad-clip', 'mrad-ft', 'mrad-tf'],
         help='Model type: mrad-clip (full), mrad-ft (fine-tuned), mrad-tf (train-free)')
+    parser.add_argument("--online", action="store_true", help="enable causal target memory for MRAD-CLIP")
+    parser.add_argument("--online_config", help="JSON overrides for online_memory.MemoryConfig")
+    parser.add_argument("--online_keep_order", action="store_true",
+                        help="preserve within-class metadata order instead of seeded shuffle")
+    parser.add_argument("--clip_cache", help="CLIP download directory (online default: ~/.cache/clip)")
     args = parser.parse_args()
+    if not args.online and (args.online_config or args.online_keep_order):
+        parser.error("--online_config and --online_keep_order require --online")
+    if args.online and not args.clip_cache:
+        args.clip_cache = os.path.expanduser("~/.cache/clip")
     print(args)
     setup_seed(args.seed)
     test(args)

@@ -14,3 +14,4 @@ ftfy
 regex
 opencv-python
 numpy>=1.18.5,<1.25.0
+packaging

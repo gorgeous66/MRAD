@@ -3,7 +3,7 @@ import os
 import urllib
 import warnings
 from typing import Union, List
-from pkg_resources import packaging
+import packaging.version
 
 import torch
 from PIL import Image
@@ -36,7 +36,7 @@ def _download(
 
     if not cache_dir:
         # cache_dir = os.path.expanduser("~/.cache/clip")
-        cache_dir = os.path.expanduser("/root/data/xcr3/projects/AnomalyCLIP-main/checkpoint")
+        cache_dir = os.path.expanduser("~/research/projects/AnomalyCLIP-main/checkpoint")
     os.makedirs(cache_dir, exist_ok=True)
     filename = os.path.basename(url)
 
@@ -143,7 +143,7 @@ def load(name: str, device: Union[str, torch.device] = "cuda" if torch.cuda.is_a
     print("name", name)
     if name in _MODELS:
         # model_path = _download(_MODELS[name], download_root or os.path.expanduser("~/.cache/clip"))
-        model_path = _download(_MODELS[name], download_root or os.path.expanduser("/root/data/xcr3/projects/AnomalyCLIP-main/checkpoint"))
+        model_path = _download(_MODELS[name], download_root or os.path.expanduser("~/research/projects/AnomalyCLIP-main/checkpoint"))
     elif os.path.isfile(name):
         model_path = name
     else:

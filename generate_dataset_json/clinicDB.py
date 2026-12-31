@@ -46,5 +46,5 @@ class ClinicDBSolver(object):
 
 
 if __name__ == '__main__':
-    runner = ClinicDBSolver(root='/root/data/xcr3/datasets/CVC300')
+    runner = ClinicDBSolver(root='~/research/datasets/CVC300')
     runner.run()

@@ -1,6 +1,6 @@
 import os
 from typing import Union, List
-from pkg_resources import packaging
+import packaging.version
 import torch
 import numpy as np
 from AnomalyCLIP_lib.simple_tokenizer import SimpleTokenizer as _Tokenizer
