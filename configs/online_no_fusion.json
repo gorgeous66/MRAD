@@ -1,0 +1,16 @@
+{
+    "mode": "conflict",
+    "window": 64,
+    "period": 8,
+    "min_votes": 3,
+    "conflict_votes": 8,
+    "normal_ratio": 0.7,
+    "conflict_ratio": 0.8,
+    "context_cos": 0.85,
+    "center_cos": 0.9,
+    "source_threshold": 0.5,
+    "max_weight": 0.0,
+    "conflict_cap": 0.5,
+    "half_support": 8,
+    "neighbors": 5
+}

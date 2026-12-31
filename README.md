@@ -79,6 +79,63 @@ python test.py \
     --save_path ./results/test_on_mvtec \
     --device cuda:0
 ```
+```bash
+<!-- 测试原始模型MV下的bottle单个数据集 -->
+python test.py \
+    --model_type mrad-clip \
+    --dataset mvtec \
+    --category bottle \
+    --data_path /home/chen/research/datasets/processed/ZSAD/mvtec_anomaly_detection \
+    --checkpoint_path ./checkpoints/test_on_mvtec.pth \
+    --cache_dir ./cache \
+    --clip_cache ~/.cache/clip \
+    --save_path ./results/baseline_bottle \
+    --device cuda:0
+```
+<!-- 测试第三个创新点的MV下的bottle单个数据集 -->
+```bash
+python test.py \
+    --model_type mrad-clip \
+    --dataset mvtec \
+    --category bottle \
+    --data_path /home/chen/research/datasets/processed/ZSAD/mvtec_anomaly_detection \
+    --checkpoint_path ./checkpoints/test_on_mvtec.pth \
+    --cache_dir ./cache \
+    --clip_cache ~/.cache/clip \
+    --save_path ./results/baseline_bottle \
+    --device cuda:0 \
+    --online \
+    --online_config configs/online_memory.json \
+    --seed 0
+```
+export LD_LIBRARY_PATH=/usr/lib/wsl/lib:$LD_LIBRARY_PATH
+```bash
+python test.py \
+    --model_type mrad-clip \
+    --dataset mvtec \
+    --data_path /home/chen/research/datasets/processed/ZSAD/mvtec_anomaly_detection \
+    --checkpoint_path ./checkpoints/test_on_mvtec.pth \
+    --cache_dir ./cache \
+    --clip_cache ~/.cache/clip \
+    --save_path ./results/mvtec/A_baseline_seed0 \
+    --device cuda:0 \
+    --seed 0
+```
+```bash
+python test.py \
+    --model_type mrad-clip \
+    --dataset mvtec \
+    --data_path /home/chen/research/datasets/processed/ZSAD/mvtec_anomaly_detection \
+    --checkpoint_path ./checkpoints/test_on_mvtec.pth \
+    --cache_dir ./cache \
+    --clip_cache ~/.cache/clip \
+    --save_path ./results/mvtec/E_conflict_seed0 \
+    --device cuda:0 \
+    --online \
+    --online_config configs/online_memory.json \
+    --seed 0
+```
+
 
 * Train your own weights:
 

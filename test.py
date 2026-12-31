@@ -85,6 +85,30 @@ def test(args):
 
     preprocess, target_transform = get_transform(args)
     test_data = Dataset(root=args.data_path, transform=preprocess, target_transform=target_transform, dataset_name = args.dataset)
+    # TODO 之后删除
+    if args.category is not None:
+        unknown = set(args.category) - set(test_data.obj_list)
+        if unknown:
+            raise ValueError(f"Unknown categories: {unknown}")
+
+        test_data.data_all = [
+            item for item in test_data.data_all
+            if item['cls_name'] in args.category
+        ]
+
+        test_data.obj_list = [
+            name for name in test_data.obj_list
+            if name in args.category
+        ]
+
+        test_data.cls_names = test_data.obj_list.copy()
+        test_data.length = len(test_data.data_all)
+
+        if test_data.length == 0:
+            raise ValueError("No matching test samples found")
+        print(f"Testing categories: {test_data.obj_list}")
+        print(f"Total test images: {test_data.length}")
+    
     order = None
     if memory is not None:
         seed = None if args.online_keep_order else args.seed
@@ -322,8 +346,16 @@ def test(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser("MRAD Testing", add_help=True)
-    # Paths
-    parser.add_argument("--data_path", type=str, default="./data/MVTEC", help="path to test dataset")
+    # 测试数据集指定类型
+    parser.add_argument(
+    "--category",
+    type=str,
+    nargs="+",
+    default=None,
+    help="Only evaluate specified categories"
+    )
+    # Paths ./data/MVTEC
+    parser.add_argument("--data_path", type=str, default="/home/chen/research/datasets/processed/ZSAD/mvtec_anomaly_detection", help="path to test dataset")
     parser.add_argument("--save_path", type=str, default='./results/test_on_mvtec', help='path to save results')
     parser.add_argument("--checkpoint_path", type=str,
         default='./checkpoints/test_on_mvtec.pth', help='path to checkpoint')
