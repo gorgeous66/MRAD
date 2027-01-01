@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import asdict
 from online_memory import MemoryConfig, OnlineMemory
+from correction_memory import CorrectionConfig, CorrectionMemory
 import torch.nn.functional as F
 from models.prompt_learner import AnomalyCLIP_PromptLearner
 from utils.loss import FocalLoss, BinaryDiceLoss
@@ -55,8 +56,17 @@ def test(args):
         if args.online_config:
             with open(args.online_config, encoding="utf-8") as f:
                 config = json.load(f)
-        memory = OnlineMemory(MemoryConfig(**config))
+        if config.get("mode") == "correction":
+            config.pop("mode")
+            memory = CorrectionMemory(CorrectionConfig(**config))
+        else:
+            memory = OnlineMemory(MemoryConfig(**config))
         current_category = None
+    paired = None
+    if getattr(args, "online_ablation", False):
+        if not isinstance(memory, CorrectionMemory):
+            raise ValueError("--online_ablation requires --online --online_config configs/online_v2.json")
+        from online_ablation import PairedEvaluation
     img_size = args.image_size
     features_list = args.features_list
     dataset_dir = args.data_path
@@ -75,6 +85,8 @@ def test(args):
 
     logger = get_logger(args.save_path)
     device = args.device
+    if getattr(args, "online_ablation", False):
+        paired = PairedEvaluation(args, logger)
 
     AnomalyCLIP_parameters = {"Prompt_length": args.n_ctx, "learnabel_text_embedding_depth": args.depth, "learnabel_text_embedding_length": args.t_n_ctx}
     
@@ -86,7 +98,7 @@ def test(args):
     preprocess, target_transform = get_transform(args)
     test_data = Dataset(root=args.data_path, transform=preprocess, target_transform=target_transform, dataset_name = args.dataset)
     # TODO 之后删除
-    if args.category is not None:
+    if getattr(args, "category", None) is not None:
         unknown = set(args.category) - set(test_data.obj_list)
         if unknown:
             raise ValueError(f"Unknown categories: {unknown}")
@@ -114,6 +126,7 @@ def test(args):
         seed = None if args.online_keep_order else args.seed
         order = stream_order(test_data, seed)
         logger.info("Online memory config=%s shuffle_seed=%s", asdict(memory.cfg), seed)
+        logger.info("memory_type=%s", type(memory).__name__)
     test_dataloader = torch.utils.data.DataLoader(test_data, batch_size=1, sampler=order, shuffle=False)
     # cache_key, cache_value = build_cache_model(load_cache=False, clip_model=model, train_loader_cache=test_dataloader, device=device,dir='~/research/projects/AnomalyCLIP-main/cache_model_visa.pt')
     # mvtec_data = Dataset(root='~/research/datasets/MVTEC', transform=preprocess, target_transform=target_transform, dataset_name = 'mvtec')
@@ -176,6 +189,8 @@ def test(args):
             if cls_name[0] != current_category:
                 memory.reset()
                 current_category = cls_name[0]
+                if paired is not None:
+                    paired.start(current_category)
             # Content, not paths (which can encode defect labels), defines identity.
             uid = hashlib.sha256(items['img'].contiguous().numpy().tobytes()).hexdigest()
         image = items['img'].to(device)
@@ -230,8 +245,10 @@ def test(args):
                         # mrad-clip uses CLIP image-text alignment anomaly_map
                         similarity = AnomalyCLIP_lib.compute_similarity(patch_feature, text_features)
                         if memory is not None:
-                            decision = memory.query(patch_projections[-1], similarity,
-                                                    seg_logit[..., 1], uid)
+                            base = similarity
+                            pooled = isinstance(memory, CorrectionMemory)
+                            decision = memory.query(patch_feature if pooled else patch_projections[-1],
+                                                    base, seg_logit[..., 1], uid)
                             similarity = decision.probabilities
                         similarity_map = AnomalyCLIP_lib.get_similarity_map(similarity, args.image_size)
                         anomaly_map1 = (similarity_map[...,1] + 1 - similarity_map[...,0]) / 2.0
@@ -250,23 +267,43 @@ def test(args):
             topk_values,_ = torch.topk(map_flat, int(map_flat.shape[0]*0.01))
             topk_mean = topk_values.mean()
             text_probs = (1-k)*topk_mean + k*text_probs
-            results[cls_name[0]]['pr_sp'].extend(text_probs.detach().cpu())
-            # text_probs = (1-k)*anomaly_map.max() + k*text_probsS
-            results[cls_name[0]]['anomaly_maps'].append(anomaly_map)
+            if paired is not None:
+                predictions = paired.predict(patch_projections[-1], base, seg_logit[..., 1], uid,
+                                             decision, cache_logits[:, 1], anomaly_map, text_probs)
+            else:
+                results[cls_name[0]]['pr_sp'].extend(text_probs.detach().cpu())
+                results[cls_name[0]]['anomaly_maps'].append(anomaly_map)
         if memory is not None:
             memory.commit(decision)
-            logger.info("online step=%d category=%s index=%d prior=%d duplicate=%d "
-                        "weight=%.5f promoted=%d blocked=%d score=%.6f",
-                        step, current_category, order[step], decision.history, decision.duplicate,
-                        decision.weight.mean().item(), decision.promote.sum().item(),
-                        decision.blocked.sum().item(), text_probs.item())
+            if isinstance(memory, CorrectionMemory):
+                drop = base[0, :, 1] - decision.probabilities[0, :, 1]
+                logger.info("online step=%d category=%s index=%d prior=%d duplicate=%d "
+                            "weight=%.5f ordinary=%d recurring=%d blocked=%d "
+                            "corrected=%d drop=%.7f max_drop=%.7f score=%.6f",
+                            step, current_category, order[step], decision.history, decision.duplicate,
+                            decision.weight.mean().item(), decision.ordinary.sum().item(),
+                            decision.recurring.sum().item(), decision.blocked.sum().item(),
+                            (drop > 0).sum().item(), drop.mean().item(), drop.max().item(),
+                            text_probs.item())
+            else:
+                logger.info("online step=%d category=%s index=%d prior=%d duplicate=%d "
+                            "weight=%.5f promoted=%d blocked=%d score=%.6f",
+                            step, current_category, order[step], decision.history, decision.duplicate,
+                            decision.weight.mean().item(), decision.promote.sum().item(),
+                            decision.blocked.sum().item(), text_probs.item())
 
         # Evaluation only. Neither label nor mask enters the predictor or memory.
         gt_mask = (items['img_mask'] > 0.5).float()
-        results[cls_name[0]]['imgs_masks'].append(gt_mask)
-        results[cls_name[0]]['gt_sp'].extend(items['anomaly'].detach().cpu())
+        if paired is not None:
+            paired.collect(order[step], predictions, decision, base, items['anomaly'], gt_mask)
+        else:
+            results[cls_name[0]]['imgs_masks'].append(gt_mask)
+            results[cls_name[0]]['gt_sp'].extend(items['anomaly'].detach().cpu())
         if args.visulize_bool:
             visualizer(items['img_path'][0], gt_mask,anomaly_map.detach().cpu().numpy(),save_dir=os.path.join(args.save_path, 'visualization', dataset_name), img_size=args.image_size,data_dir = dataset_dir)
+    if paired is not None:
+        paired.finish()
+        return
     end = time.time()
     print(f"time cost:{end-start}")
     table_ls = []
@@ -379,7 +416,11 @@ if __name__ == '__main__':
         choices=['mrad-clip', 'mrad-ft', 'mrad-tf'],
         help='Model type: mrad-clip (full), mrad-ft (fine-tuned), mrad-tf (train-free)')
     parser.add_argument("--online", action="store_true", help="enable causal target memory for MRAD-CLIP")
-    parser.add_argument("--online_config", help="JSON overrides for online_memory.MemoryConfig")
+    parser.add_argument("--online_config", help="JSON for legacy memory or mode=correction (V2)")
+    parser.add_argument("--online_ablation", action="store_true",
+                        help="one forward pass for F0-F4 and V2 variants, using the V2 config")
+    parser.add_argument("--no_pixel_aupro", dest="compute_pixel_aupro", action="store_false",
+                        help="skip expensive AUPRO for all variants")
     parser.add_argument("--online_keep_order", action="store_true",
                         help="preserve within-class metadata order instead of seeded shuffle")
     parser.add_argument("--clip_cache", help="CLIP download directory (online default: ~/.cache/clip)")

@@ -1,0 +1,18 @@
+{
+  "mode": "correction",
+  "window": 32,
+  "radius": 1,
+  "context_cos": 0.85,
+  "normal_cut": 0.5,
+  "min_support": 4,
+  "min_agreement": 0.6,
+  "half_support": 6,
+  "scale_floor": 0.01,
+  "distance_cap": 0.15,
+  "max_weight": 0.35,
+  "max_drop": 0.1,
+  "conflict": true,
+  "conflict_support": 12,
+  "conflict_agreement": 0.85,
+  "alarm_veto": 0.9
+}
