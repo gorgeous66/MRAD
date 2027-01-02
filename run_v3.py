@@ -33,22 +33,22 @@ def summarize(paths, destination):
             writer.writerow(row)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+def main(version=3):
+    ap = argparse.ArgumentParser(description=f"Paired V{version} test streams")
     ap.add_argument("--dataset", required=True, help="MRAD dataset ID, e.g. mvtec, visa, MPDD, BTAD")
     ap.add_argument("--data_path", required=True, type=Path)
     ap.add_argument("--output", required=True, type=Path)
-    ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    ap.add_argument("--seeds", nargs="+", type=int, default=list(range(5 if version == 4 else 3)))
     ap.add_argument("--category", nargs="+")
     ap.add_argument("--source_cache", choices=["visa", "mvtec"])
     ap.add_argument("--cache_dir", type=Path, default=Path("cache"))
     ap.add_argument("--checkpoint_path", type=Path)
     ap.add_argument("--clip_cache", type=Path, default=Path.home()/".cache/clip")
     ap.add_argument("--device", default="cuda:0")
-    ap.add_argument("--config", type=Path, default=Path("configs/online_v3.json"))
+    ap.add_argument("--config", type=Path, default=Path(f"configs/online_v{version}.json"))
     ap.add_argument("--metrics", choices=["image-level", "pixel-level", "image-pixel-level"],
                     default="image-pixel-level")
-    for flag in ("no_pixel_aupro", "online_trace", "dry_run", "only_v3"):
+    for flag in ("no_pixel_aupro", "online_trace", "dry_run", f"only_v{version}"):
         ap.add_argument("--"+flag, action="store_true")
     a = ap.parse_args()
     if len(set(a.seeds)) != len(a.seeds):
@@ -60,8 +60,9 @@ def main():
                                                       else "test_on_visa.pth")
     if not (a.data_path / "meta.json").is_file():
         ap.error(f"Missing test metadata: {a.data_path / 'meta.json'}")
-    if json.loads(a.config.read_text()).get("mode") != "exchange":
-        ap.error("Expected a V3 exchange config")
+    mode = {3: "exchange", 4: "recurrence"}[version]
+    if json.loads(a.config.read_text()).get("mode") != mode:
+        ap.error(f"Expected a V{version} {mode} config")
     for path in (ckpt, a.cache_dir / f"cache_model_{src}.pt",
                  a.cache_dir / f"cache_patch_model_{src}.pt", a.clip_cache / "ViT-L-14-336px.pt"):
         if not path.is_file():
@@ -75,7 +76,7 @@ def main():
               "--clip_cache", str(a.clip_cache), "--device", a.device, "--metrics", a.metrics]
     if a.category:
         common += ["--category", *a.category]
-    if not a.only_v3:
+    if not getattr(a, f"only_v{version}"):
         common.append("--online_ablation")
     if a.no_pixel_aupro:
         common.append("--no_pixel_aupro")

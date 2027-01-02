@@ -7,6 +7,7 @@ from dataclasses import asdict
 from online_memory import MemoryConfig, OnlineMemory
 from correction_memory import CorrectionConfig, CorrectionMemory
 from exchange_memory import ExchangeConfig, ExchangeMemory
+from recurrence_memory import RecurrenceConfig, RecurrenceMemory
 import torch.nn.functional as F
 from models.prompt_learner import AnomalyCLIP_PromptLearner
 from utils.loss import FocalLoss, BinaryDiceLoss
@@ -57,7 +58,10 @@ def test(args):
         if args.online_config:
             with open(args.online_config, encoding="utf-8") as f:
                 config = json.load(f)
-        if config.get("mode") == "exchange":
+        if config.get("mode") == "recurrence":
+            config.pop("mode")
+            memory = RecurrenceMemory(RecurrenceConfig(**config))
+        elif config.get("mode") == "exchange":
             config.pop("mode")
             memory = ExchangeMemory(ExchangeConfig(**config))
         elif config.get("mode") == "correction":
@@ -67,10 +71,11 @@ def test(args):
             memory = OnlineMemory(MemoryConfig(**config))
         current_category = None
     paired = None
-    exchange = isinstance(memory, ExchangeMemory)
-    if getattr(args, "online_trace", False) and not exchange:
-        raise ValueError("--online_trace requires configs/online_v3.json")
-    if not exchange and getattr(args, "online_ablation", False):
+    recurrence = isinstance(memory, RecurrenceMemory)
+    contextual = isinstance(memory, (ExchangeMemory, RecurrenceMemory))
+    if getattr(args, "online_trace", False) and not contextual:
+        raise ValueError("--online_trace requires V3 or V4")
+    if not contextual and getattr(args, "online_ablation", False):
         if not isinstance(memory, CorrectionMemory):
             raise ValueError("--online_ablation requires --online --online_config configs/online_v2.json")
         from online_ablation import PairedEvaluation
@@ -96,11 +101,14 @@ def test(args):
             raise ValueError("Choose a source cache distinct from the target")
     logger = get_logger(args.save_path)
     device = args.device
-    if exchange:
-        from exchange_evaluation import ExchangeEvaluation
+    if contextual:
+        if recurrence:
+            from recurrence_evaluation import RecurrenceEvaluation as Evaluation
+        else:
+            from exchange_evaluation import ExchangeEvaluation as Evaluation
         logger.info("target=%s source_cache=%s checkpoint=%s", dataset_name, cache_name,
                     args.checkpoint_path)
-        paired = ExchangeEvaluation(args, logger, memory.cfg)
+        paired = Evaluation(args, logger, memory.cfg)
     elif getattr(args, "online_ablation", False):
         paired = PairedEvaluation(args, logger)
 
@@ -262,7 +270,7 @@ def test(args):
                         similarity = AnomalyCLIP_lib.compute_similarity(patch_feature, text_features)
                         if memory is not None:
                             base = similarity
-                            if exchange:
+                            if contextual:
                                 decision = memory.query(patch_projections[-1], patch_feature,
                                                         text_features, base, seg_logit[..., 1],
                                                         cache_logits[:, 1], uid, args.online_ablation)
@@ -289,15 +297,21 @@ def test(args):
             topk_mean = topk_values.mean()
             text_probs = (1-k)*topk_mean + k*text_probs
             if paired is not None:
-                predictions = paired.predict(patch_feature if exchange else patch_projections[-1],
+                predictions = paired.predict(patch_feature if contextual else patch_projections[-1],
                                              base, seg_logit[..., 1], uid,
-                                             decision, cache_logits[:, 1], anomaly_map, text_probs)
+                                             decision, cache_logits[:, 1], anomaly_map, text_probs,
+                                             **({"raw": patch_projections[-1], "text": text_features}
+                                                if recurrence else {}))
             else:
                 results[cls_name[0]]['pr_sp'].extend(text_probs.detach().cpu())
                 results[cls_name[0]]['anomaly_maps'].append(anomaly_map)
         if memory is not None:
             memory.commit(decision)
-            if exchange:
+            if recurrence:
+                logger.info("V4 step=%d category=%s prior=%d duplicate=%d corrected=%d score=%.7f",
+                            step, current_category, decision.history, decision.duplicate,
+                            (decision.shifts["V4"] > 0).sum().item(), predictions["V4"][1])
+            elif contextual:
                 drop = base[0, :, 1] - decision.probabilities[0, :, 1]
                 logger.info("online step=%d category=%s index=%d prior=%d duplicate=%d "
                             "gate=%.5f corrected=%d drop=%.7f score=%.7f",
@@ -445,13 +459,13 @@ if __name__ == '__main__':
         choices=['mrad-clip', 'mrad-ft', 'mrad-tf'],
         help='Model type: mrad-clip (full), mrad-ft (fine-tuned), mrad-tf (train-free)')
     parser.add_argument("--online", action="store_true", help="enable causal target memory for MRAD-CLIP")
-    parser.add_argument("--online_config", help="JSON for legacy, correction (V2) or exchange (V3)")
+    parser.add_argument("--online_config", help="JSON for legacy, correction (V2), exchange (V3) or recurrence (V4)")
     parser.add_argument("--source_cache", choices=["mvtec", "visa"],
                         help="override source cache for additional target datasets")
     parser.add_argument("--online_trace", action="store_true",
-                        help="save per-image V3 diagnostics in the output directory")
+                        help="save per-image V3/V4 diagnostics in the output directory")
     parser.add_argument("--online_ablation", action="store_true",
-                        help="paired diagnostics for the selected V2 or V3 configuration")
+                        help="paired diagnostics for the selected V2/V3/V4 configuration")
     parser.add_argument("--no_pixel_aupro", dest="compute_pixel_aupro", action="store_false",
                         help="skip expensive AUPRO for all variants")
     parser.add_argument("--online_keep_order", action="store_true",

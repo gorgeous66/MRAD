@@ -1,0 +1,10 @@
+{
+  "mode": "recurrence",
+  "capacity": 32,
+  "warmup": 8,
+  "radius": 1,
+  "context_floor": 0.8,
+  "strength": 0.5,
+  "logit_cap": 0.4,
+  "alarm_veto": 0.9
+}
