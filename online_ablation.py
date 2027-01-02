@@ -110,17 +110,22 @@ class PairedEvaluation:
         obj = self.category
         masks = torch.cat(self.masks) if self.masks else None
         rows = []
+        pixels = {}
         for name, data in self.records.items():
             data["gt_sp"] = self.labels
             result = {obj: data}
             row = dict(category=obj, variant=name)
-            if masks is not None:
+            alias = getattr(self, "pixel_aliases", {}).get(name)
+            if masks is not None and alias is not None:
+                row.update(pixels[alias])
+            elif masks is not None:
                 data["imgs_masks"] = masks
                 data["anomaly_maps"] = np.concatenate(data["anomaly_maps"])
                 row["pixel_auroc"] = 100 * pixel_level_metrics(result, obj, "pixel-auroc")
                 if self.args.compute_pixel_aupro:
                     row["pixel_aupro"] = 100 * pixel_level_metrics(result, obj, "pixel-aupro")
                 data["anomaly_maps"] = None
+                pixels[name] = {k: v for k, v in row.items() if k.startswith("pixel_")}
             if self.args.metrics != "pixel-level":
                 row["image_auroc"] = 100 * image_level_metrics(result, obj, "image-auroc")
                 row["image_ap"] = 100 * image_level_metrics(result, obj, "image-ap")

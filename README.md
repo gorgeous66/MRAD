@@ -2,6 +2,8 @@
 
 > **MRAD: Zero-Shot Anomaly Detection with Memory-Driven Retrieval**
 
+[Online MRAD-CLIP V3 · 方法、伪代码、配对消融和跨数据集运行说明](docs/online_v3.md)
+
 ## Introduction
 
 MRAD is a novel approach for zero-shot anomaly detection that leverages memory banks and CLIP features. By building retrieval-augmented memory banks from auxiliary datasets, MRAD achieves strong cross-domain anomaly detection and localization without any target domain training data. This repository provides three model variants with different trade-offs:
